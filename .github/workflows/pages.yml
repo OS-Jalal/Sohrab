@@ -22,6 +22,10 @@ jobs:
           python-version: "3.14"
       - run: pip install .
       - run: sohrab demo --out site
+      - name: Add the picture and text for shared links
+        run: |
+          cp docs/og.jpg site/og.jpg
+          sed -i 's|</head>|<meta property="og:type" content="website"><meta property="og:url" content="https://os-jalal.github.io/Sohrab/"><meta property="og:title" content="Sohrab: only the Telegram messages that matter"><meta property="og:description" content="Watches busy Telegram groups and alerts you about messages that match your rules."><meta property="og:image" content="https://os-jalal.github.io/Sohrab/og.jpg"><meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta name="twitter:card" content="summary_large_image"></head>|' site/index.html
       - uses: actions/upload-pages-artifact@v5
         with:
           path: site
