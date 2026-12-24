@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "sohrab"
+version = "1.0.0"
+description = "Finds the messages that matter to you in busy Telegram groups, with real support for Persian"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE", "sohrab/panel/VAZIRMATN-LICENSE.txt"]
+authors = [{ name = "Ali Asghar Jalalieh" }]
+requires-python = ">=3.10"
+dependencies = ["telethon>=1.40,<2", "python-socks[asyncio]>=2.7", "aiohttp>=3.10,<4"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "ruff>=0.12"]
+
+[project.scripts]
+sohrab = "sohrab.cli:main"
+
+[project.urls]
+Source = "https://github.com/OS-Jalal/Sohrab"
+
+[tool.hatch.build.targets.wheel]
+packages = ["sohrab"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM", "PTH"]
