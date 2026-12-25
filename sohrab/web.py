@@ -10,7 +10,7 @@ from aiohttp import web
 
 from .export import to_csv, to_json
 from .match import RuleError, clean_rule
-from .store import DEFAULTS, Store
+from .store import DEFAULTS, STATES, VIEWS, Store
 from .watch import Watcher
 
 PANEL = Path(__file__).parent / "panel"
@@ -77,6 +77,12 @@ def make_app(store: Store, watcher: Watcher, key: str, port: int, info) -> web.A
             raise RuleError("bad_rule")
         return int(value)
 
+    def view(request, default):
+        name = request.query.get("view", default)
+        if name not in VIEWS:
+            raise RuleError("bad_rule")
+        return name
+
     @routes.get("/")
     async def index(_request):
         return web.FileResponse(PANEL / "index.html")
@@ -101,6 +107,7 @@ def make_app(store: Store, watcher: Watcher, key: str, port: int, info) -> web.A
                 "recent": list(watcher.recent),
                 "seen": watcher.seen,
                 "waiting": store.waiting(),
+                "unread": store.unread(),
                 **info(),
             }
         )
@@ -122,8 +129,28 @@ def make_app(store: Store, watcher: Watcher, key: str, port: int, info) -> web.A
 
     @routes.get("/api/hits")
     async def hits(request):
-        found = store.hits(request.query.get("q", "")[:200], number(request, "rule"), number(request, "before"))
+        found = store.hits(
+            request.query.get("q", "")[:200],
+            number(request, "rule"),
+            number(request, "before"),
+            view=view(request, "inbox"),
+        )
         return web.json_response(found)
+
+    @routes.patch("/api/hits")
+    async def mark(request):
+        data = await request.json()
+        ids = data.get("ids") if isinstance(data, dict) else None
+        states = {k: v for k, v in data.items() if k != "ids"} if ids is not None else {}
+        if (
+            not isinstance(ids, list)
+            or len(ids) > 1000
+            or not all(type(i) is int and 0 < i < 2**63 for i in ids)
+            or not states
+            or not all(k in STATES and type(v) is bool for k, v in states.items())
+        ):
+            raise RuleError("bad_rule")
+        return web.json_response({"changed": store.mark(ids, **states)})
 
     @routes.delete("/api/hits")
     async def clear(_request):
@@ -132,7 +159,9 @@ def make_app(store: Store, watcher: Watcher, key: str, port: int, info) -> web.A
 
     @routes.get(r"/api/export.{format:csv|json}")
     async def export(request):
-        found = store.hits(request.query.get("q", "")[:200], number(request, "rule"), limit=10**6)
+        found = store.hits(
+            request.query.get("q", "")[:200], number(request, "rule"), limit=10**6, view=view(request, "all")
+        )
         if request.match_info["format"] == "csv":
             return web.Response(body=to_csv(found), content_type="text/csv")
         return web.Response(body=to_json(found), content_type="application/json")

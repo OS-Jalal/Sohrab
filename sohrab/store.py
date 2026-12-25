@@ -6,7 +6,7 @@ from pathlib import Path
 
 from .text import normalize
 
-SCHEMA = """
+FIRST = """
 CREATE TABLE IF NOT EXISTS rules (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS hits (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -28,6 +28,23 @@ CREATE TABLE IF NOT EXISTS hit_rules (
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+# Each entry takes the database one version further; PRAGMA user_version counts the ones applied.
+MIGRATIONS = (
+    FIRST,  # IF NOT EXISTS: databases made before versions were counted say 0 too
+    """
+    ALTER TABLE hits ADD COLUMN read INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE hits ADD COLUMN saved INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE hits ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+    """,
+)
+STATES = ("read", "saved", "archived")
+VIEWS = {
+    "inbox": "archived = 0",
+    "unread": "archived = 0 AND read = 0",
+    "saved": "saved = 1",
+    "archived": "archived = 1",
+    "all": "1",
+}
 DEFAULTS = {"quiet_from": None, "quiet_to": None, "digest_at": "21:00", "keep_days": 90, "paused_until": 0}
 
 
@@ -37,8 +54,13 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA journal_mode = WAL")
-        self.db.executescript(SCHEMA)
+        self.migrate()
         self.version = 0  # grows with each change, so the panel knows when to read again
+
+    def migrate(self) -> None:
+        done = self.db.execute("PRAGMA user_version").fetchone()[0]
+        for number, script in enumerate(MIGRATIONS[done:], done + 1):
+            self.db.executescript(f"BEGIN;{script};PRAGMA user_version = {number};COMMIT;")
 
     def close(self) -> None:
         self.db.close()
@@ -95,6 +117,7 @@ class Store:
         return [
             {
                 "hit": row["id"],
+                **{state: bool(row[state]) for state in STATES},
                 **json.loads(row["data"]),
                 "rules": [
                     {"id": r["rule_id"], "name": r["name"], "bead": r["bead"]}
@@ -104,8 +127,8 @@ class Store:
             for row in rows
         ]
 
-    def hits(self, query="", rule_id=None, before=None, limit=50) -> list[dict]:
-        where, values = ["1"], []
+    def hits(self, query="", rule_id=None, before=None, limit=50, view="inbox") -> list[dict]:
+        where, values = [VIEWS[view]], []
         for word in normalize(query).split():
             where.append("instr(search, ?) > 0")
             values.append(word)
@@ -116,6 +139,21 @@ class Store:
             where.append("id < ?")
             values.append(before)
         return self._hits(" AND ".join(where), (*values, limit), "ORDER BY id DESC LIMIT ?")
+
+    def mark(self, hit_ids: list[int], **states: bool) -> int:
+        """Sets read, saved or archived; returns how many messages there were."""
+        if not states or set(states) - set(STATES):
+            raise ValueError(states)
+        sets = ", ".join(f"{name} = ?" for name in states)
+        with self.db:
+            changed = self.db.executemany(
+                f"UPDATE hits SET {sets} WHERE id = ?", [(*map(int, states.values()), i) for i in hit_ids]
+            ).rowcount
+        self.version += 1
+        return changed
+
+    def unread(self) -> int:
+        return self.db.execute(f"SELECT count(*) FROM hits WHERE {VIEWS['unread']}").fetchone()[0]
 
     def due(self, now: int, limit=100) -> list[dict]:
         return self._hits("due <= ?", (now, limit), "ORDER BY date LIMIT ?")
@@ -132,7 +170,7 @@ class Store:
         return dict(self.db.execute("SELECT rule_id, count(*) FROM hit_rules GROUP BY rule_id").fetchall())
 
     def delete_older(self, date: int) -> int:
-        return self.write("DELETE FROM hits WHERE date < ? AND due IS NULL", (date,)).rowcount
+        return self.write("DELETE FROM hits WHERE date < ? AND due IS NULL AND saved = 0", (date,)).rowcount
 
     def delete_hits(self) -> None:
         self.write("DELETE FROM hits")

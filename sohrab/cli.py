@@ -92,7 +92,7 @@ def export(path: Path) -> None:
     if not convert:
         raise telegram.SohrabError("The file name must end in .csv or .json")
     store = Store(telegram.home() / "sohrab.db")
-    hits = store.hits(limit=10**6)
+    hits = store.hits(limit=10**6, view="all")
     store.close()
     path.write_bytes(convert(hits))
     print(f"{len(hits)} messages saved to {path}")

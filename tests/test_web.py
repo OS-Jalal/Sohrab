@@ -94,3 +94,19 @@ def test_bad_input_gets_a_clear_error(panel):
 def test_panel_key_is_kept(tmp_path):
     assert panel_key(tmp_path) == panel_key(tmp_path)
     assert len(panel_key(tmp_path)) >= 32
+
+
+def test_marking_found_messages(panel, message):
+    async def test(client, watcher):
+        await client.post("/api/rules", json=RULE, headers=KEY)
+        watcher.see(message("لپ تاپ"))
+        assert (await (await client.get("/api/state", headers=KEY)).json())["unread"] == 1
+        done = await client.patch("/api/hits", json={"ids": [1], "read": True, "archived": True}, headers=KEY)
+        assert (await done.json()) == {"changed": 1}
+        assert await (await client.get("/api/hits", headers=KEY)).json() == []
+        assert len(await (await client.get("/api/hits?view=archived", headers=KEY)).json()) == 1
+        for bad in ({}, {"ids": [1]}, {"ids": "1", "read": True}, {"ids": [1], "read": 1}, {"ids": [1], "due": True}):
+            assert (await client.patch("/api/hits", json=bad, headers=KEY)).status == 400
+        assert (await client.get("/api/hits?view=x", headers=KEY)).status == 400
+
+    panel(test)

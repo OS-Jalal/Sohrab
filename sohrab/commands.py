@@ -72,7 +72,7 @@ def run_command(text: str, store: Store, watcher: Watcher, chats: list[dict]) ->
         store.save_rule({k: v for k, v in rule.items() if k != "id"} | {"enabled": command == "/on"}, rule["id"])
         return f"{'روشن' if command == '/on' else 'خاموش'} شد: {rule['name']}", None
     if command == "/find":
-        hits = store.hits(rest, limit=10) if rest else []
+        hits = store.hits(rest, limit=10, view="all") if rest else []
         lines = [f"{h['chat']}: {h['text'][:120]}\n{h.get('link') or ''}".strip() for h in hits]
         return "نتیجه‌ها:\n\n" + "\n\n".join(lines) if lines else "چیزی پیدا نشد.", None
     if command == "/pause":
@@ -93,6 +93,6 @@ def run_command(text: str, store: Store, watcher: Watcher, chats: list[dict]) ->
             f"{watcher.seen} پیام از زمان اجرا\n{store.waiting()} هشدار در صف{paused}"
         ), None
     if command == "/export":
-        hits = store.hits(limit=10**6)
+        hits = store.hits(limit=10**6, view="all")
         return (f"{len(hits)} پیام", io.BytesIO(to_csv(hits))) if hits else ("هنوز پیامی پیدا نشده.", None)
     return UNKNOWN, None
