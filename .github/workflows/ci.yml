@@ -25,3 +25,22 @@ jobs:
       - run: ruff check .
       - run: pytest -q
       - run: sohrab demo --out site
+
+  panel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: panel-app
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: panel-app/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      # the built panel is committed, so installing Sohrab needs no Node
+      - run: git add -AN ../sohrab/panel && git diff --exit-code ../sohrab/panel

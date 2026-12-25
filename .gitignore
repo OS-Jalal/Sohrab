@@ -16,3 +16,5 @@ build/
 panel.key
 site/
 node_modules/
+.superpowers/
+shots/

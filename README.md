@@ -23,7 +23,16 @@ While you write a rule, the panel tries it on the latest messages and shows what
 
 Alerts arrive at once or in a daily digest. Quiet hours hold them until morning, many alerts are packed into one message, and an edited message does not alert twice. Alerts that could not be sent wait and are tried again.
 
-Found messages can be searched in the panel and saved as CSV or JSON.
+The same long ad posted in several groups within a day alerts once.
+
+## The panel
+
+It works on a phone, a tablet and a laptop, light or dark, and can be installed like an app.
+
+- Found messages: search, unread, saved and archived.
+- Rules: every condition, ready-made examples, and export and import.
+- A live view of new messages, and statistics: matches per day, per rule and per chat, and the prices seen.
+- Found messages can be saved as CSV or JSON.
 
 ## Install
 
@@ -51,6 +60,12 @@ sohrab run
 
 Away from the computer, send `/help` to your own Saved Messages to manage rules from the phone.
 
+## On a server
+
+`sohrab serve` keeps watching day and night, and you open the panel from anywhere with a password. You sign in to Telegram in the panel itself. With Docker and a domain name, `docker compose up -d` also gets the HTTPS certificate: see [docs/server.fa.md](docs/server.fa.md) (Persian). The settings are in [.env.example](.env.example).
+
+Know this first: your Telegram session then lives on that server, and whoever administers it can use your account.
+
 ## Privacy and safety
 
 - It reads only groups and channels you are already in. Private chats are ignored, and it never joins a chat for you.
@@ -58,7 +73,7 @@ Away from the computer, send `/help` to your own Saved Messages to manage rules 
 - Chats that forbid copying are respected: you get a link, not the text.
 - A sender can only be a filter inside chats you picked. Sohrab is not made for following a person around.
 - Commands are accepted only from your own Saved Messages.
-- The panel listens on `127.0.0.1` and needs a key.
+- With `sohrab run` the panel listens on `127.0.0.1` and needs a key. With `sohrab serve` it needs a password of 12 characters or more and HTTPS, and guessing is limited.
 - The files in `.sohrab` sign in as you. Never share them. `sohrab logout` ends the session.
 
 Automating a personal account is allowed by Telegram within its [API terms](https://core.telegram.org/api/terms), but heavy use can get an account limited.
@@ -70,9 +85,12 @@ pip install -e ".[dev]"
 pytest
 ruff check .
 sohrab demo --out site
+node tests/browser.mjs site shots   # every page at three screen sizes, needs Playwright
 ```
 
-The matching rules exist twice, in Python and in `panel/match.js` for the live preview. `tests/cases.json` runs against both.
+The panel's source is in `panel-app/` (React and TypeScript). Its build is committed to `sohrab/panel/`, so installing needs no Node; after a change run `npm ci && npm test && npm run build` there.
+
+The matching rules exist twice, in Python and in `panel-app/public/match.js` for the live preview. `tests/cases.json` runs against both.
 
 ## Credits
 
