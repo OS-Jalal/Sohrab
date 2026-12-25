@@ -1,5 +1,7 @@
 """The control panel: a small web server, for this computer or behind a password on a server."""
 
+import asyncio
+import contextlib
 import hmac
 import json
 import re
@@ -8,6 +10,7 @@ from pathlib import Path
 
 from aiohttp import web
 
+from .account import AccountError
 from .auth import SESSION_DAYS, Limiter, Password, Sessions
 from .export import to_csv, to_json
 from .match import RuleError, clean_rule
@@ -62,6 +65,7 @@ def make_app(
     password: str | None = None,
     secure: bool = True,
     trust_proxy: bool = False,
+    account=None,
 ) -> web.Application:
     """`info` returns what only the Telegram side knows: the account, its chats and how alerts travel.
 
@@ -94,8 +98,8 @@ def make_app(
             return web.json_response({"error": "key"}, status=401)
         try:
             return await handler(request)
-        except (RuleError, json.JSONDecodeError, UnicodeDecodeError) as error:
-            code = str(error) if isinstance(error, RuleError) else "bad_rule"
+        except (RuleError, AccountError, json.JSONDecodeError, UnicodeDecodeError) as error:
+            code = str(error) if isinstance(error, RuleError | AccountError) else "bad_rule"
             return web.json_response({"error": code}, status=400)
 
     async def add_headers(_request, response) -> None:
@@ -132,6 +136,47 @@ def make_app(
         sessions.end(request.cookies.get(COOKIE, ""))
         response = web.json_response({})
         response.del_cookie(COOKIE)
+        return response
+
+    telegram_state = lambda: account.state if account else "ready"  # noqa: E731
+    stopping = asyncio.Event()
+
+    @routes.post(r"/api/telegram/{step:phone|code|password}")
+    async def sign_in(request):
+        if not account:
+            raise web.HTTPNotFound()
+        step = request.match_info["step"]
+        data = await request.json()
+        value = data.get(step) if isinstance(data, dict) else None
+        if not isinstance(value, str) or len(value) > 200:
+            raise RuleError("bad_rule")
+        actions = {"phone": "send_code", "code": "sign_in", "password": "check_password"}
+        await getattr(account, actions[step])(value)
+        store.version += 1
+        return web.json_response({"telegram": telegram_state()})
+
+    @routes.get("/healthz")
+    async def health(_request):
+        return web.json_response({"ok": True, "telegram": telegram_state()})
+
+    @routes.get("/api/events")
+    async def events(request):
+        """Says when something changed, so the panel need not keep asking."""
+        response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+        await response.prepare(request)
+        told, quiet = None, 0
+        with contextlib.suppress(ConnectionResetError):
+            while not stopping.is_set() and signed_in(request):
+                version = f"{store.version}.{watcher.seen}"
+                if version != told:
+                    await response.write(f"data: {version}\n\n".encode())
+                    told, quiet = version, 0
+                elif quiet >= 20:  # keeps proxies from closing a silent connection
+                    await response.write(b": still here\n\n")
+                    quiet = 0
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(stopping.wait(), 1)
+                quiet += 1
         return response
 
     def number(request, name):
@@ -261,6 +306,10 @@ def make_app(
         return web.json_response(store.settings())
 
     app = web.Application(middlewares=[guard], client_max_size=256 * 1024)
+    async def stop(_app):
+        stopping.set()
+
+    app.on_shutdown.append(stop)
     app.on_response_prepare.append(add_headers)
     app.add_routes(routes)
     return app

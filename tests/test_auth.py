@@ -4,6 +4,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from sohrab import telegram
+from sohrab.account import AccountError
 from sohrab.cli import server_options
 from sohrab.watch import Watcher
 from sohrab.web import make_app
@@ -112,5 +113,51 @@ def test_changes_need_the_header_and_the_host(server):
         assert (await client.post("/api/rules", json=rule, headers=CHANGE)).status == 201
         assert (await client.get("/api/state", headers={"Host": "evil.example"})).status == 403
         assert (await client.post("/api/login", data="x", headers=CHANGE)).status == 400
+
+    server(test)
+
+
+class FakeAccount:
+    state = "signed_out"
+
+    async def send_code(self, phone):
+        if phone == "bad":
+            raise AccountError("phone")
+        self.state = "code"
+
+
+def test_telegram_sign_in_needs_the_panel_password_first(server):
+    async def test(client):
+        body = {"phone": "+989121234567"}
+        assert (await client.post("/api/telegram/phone", json=body, headers=CHANGE)).status == 401
+        await login(client)
+        done = await client.post("/api/telegram/phone", json=body, headers=CHANGE)
+        assert await done.json() == {"telegram": "code"}
+        bad = await client.post("/api/telegram/phone", json={"phone": "bad"}, headers=CHANGE)
+        assert bad.status == 400 and await bad.json() == {"error": "phone"}
+        for body in ({}, {"phone": 5}, []):
+            assert (await client.post("/api/telegram/phone", json=body, headers=CHANGE)).status == 400
+
+    server(test, account=FakeAccount())
+
+
+def test_health_tells_nothing_private(server):
+    async def test(client):
+        assert await (await client.get("/healthz")).json() == {"ok": True, "telegram": "signed_out"}
+
+    server(test, account=FakeAccount())
+
+
+def test_events_need_sign_in_and_announce_changes(server, store):
+    async def test(client):
+        assert (await client.get("/api/events")).status == 401
+        await login(client)
+        async with client.get("/api/events") as events:
+            first = await asyncio.wait_for(events.content.readline(), 3)
+            assert first.startswith(b"data: ")
+            await events.content.readline()
+            store.set(keep_days=30)
+            second = await asyncio.wait_for(events.content.readline(), 3)
+            assert second.startswith(b"data: ") and second != first
 
     server(test)
