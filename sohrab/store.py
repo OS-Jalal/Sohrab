@@ -1,5 +1,6 @@
 """Rules, found messages and settings in one SQLite file."""
 
+import hashlib
 import json
 import sqlite3
 from pathlib import Path
@@ -36,7 +37,28 @@ MIGRATIONS = (
     ALTER TABLE hits ADD COLUMN saved INTEGER NOT NULL DEFAULT 0;
     ALTER TABLE hits ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
     """,
+    """
+    ALTER TABLE hits ADD COLUMN copies INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE hits ADD COLUMN print TEXT;    -- equal for the same long text, to spot an ad posted again
+    CREATE INDEX hits_print ON hits (print) WHERE print IS NOT NULL;
+    """,
 )
+# Kept beside the table, not as a migration, because not every SQLite has the trigram index.
+INDEX = """
+CREATE VIRTUAL TABLE IF NOT EXISTS found USING fts5 (search, content='hits', content_rowid='id', tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS found_add AFTER INSERT ON hits BEGIN
+    INSERT INTO found (rowid, search) VALUES (new.id, new.search);
+END;
+CREATE TRIGGER IF NOT EXISTS found_drop AFTER DELETE ON hits BEGIN
+    INSERT INTO found (found, rowid, search) VALUES ('delete', old.id, old.search);
+END;
+CREATE TRIGGER IF NOT EXISTS found_change AFTER UPDATE OF search ON hits BEGIN
+    INSERT INTO found (found, rowid, search) VALUES ('delete', old.id, old.search);
+    INSERT INTO found (rowid, search) VALUES (new.id, new.search);
+END;
+"""
+SAME_AD_WITHIN = 86400
+SAME_AD_LENGTH = 40  # shorter texts repeat without being the same thing
 STATES = ("read", "saved", "archived")
 VIEWS = {
     "inbox": "archived = 0",
@@ -55,12 +77,25 @@ class Store:
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA journal_mode = WAL")
         self.migrate()
+        self.indexed = self.index()
         self.version = 0  # grows with each change, so the panel knows when to read again
 
     def migrate(self) -> None:
         done = self.db.execute("PRAGMA user_version").fetchone()[0]
         for number, script in enumerate(MIGRATIONS[done:], done + 1):
             self.db.executescript(f"BEGIN;{script};PRAGMA user_version = {number};COMMIT;")
+
+    def index(self) -> bool:
+        """The search index, built on first use. Without it, search still works by reading every message."""
+        try:
+            fresh = not self.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'found'").fetchone()
+            self.db.executescript(INDEX)
+            if fresh:
+                with self.db:
+                    self.db.execute("INSERT INTO found (found) VALUES ('rebuild')")
+        except sqlite3.OperationalError:
+            return False
+        return True
 
     def close(self) -> None:
         self.db.close()
@@ -101,9 +136,19 @@ class Store:
                 hit_id = known["id"]
                 self.db.execute("UPDATE hits SET data = ?, search = ? WHERE id = ?", (data, search, hit_id))
             else:
+                text = normalize(message["text"])
+                mark = hashlib.sha256(text.encode()).hexdigest() if len(text) >= SAME_AD_LENGTH else None
+                first = mark and self.db.execute(
+                    "SELECT id FROM hits WHERE print = ? AND date > ? AND archived = 0 ORDER BY id LIMIT 1",
+                    (mark, message["date"] - SAME_AD_WITHIN),
+                ).fetchone()
+                if first:
+                    self.db.execute("UPDATE hits SET copies = copies + 1 WHERE id = ?", (first["id"],))
+                    due = None
                 hit_id = self.db.execute(
-                    "INSERT INTO hits (chat_id, message_id, date, data, search, due) VALUES (?, ?, ?, ?, ?, ?)",
-                    (*place, message["date"], data, search, due),
+                    "INSERT INTO hits (chat_id, message_id, date, data, search, due, print, archived)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (*place, message["date"], data, search, due, mark, int(bool(first))),
                 ).lastrowid
             self.db.executemany(
                 "INSERT OR IGNORE INTO hit_rules VALUES (?, ?, ?, ?)",
@@ -117,6 +162,7 @@ class Store:
         return [
             {
                 "hit": row["id"],
+                "copies": row["copies"],
                 **{state: bool(row[state]) for state in STATES},
                 **json.loads(row["data"]),
                 "rules": [
@@ -129,9 +175,14 @@ class Store:
 
     def hits(self, query="", rule_id=None, before=None, limit=50, view="inbox") -> list[dict]:
         where, values = [VIEWS[view]], []
-        for word in normalize(query).split():
-            where.append("instr(search, ?) > 0")
-            values.append(word)
+        words = normalize(query).split()
+        if words and self.indexed and all(len(w) >= 3 for w in words):  # trigrams cannot find one or two letters
+            where.append("id IN (SELECT rowid FROM found WHERE found MATCH ?)")
+            values.append(" ".join('"' + w.replace('"', '""') + '"' for w in words))
+        else:
+            for word in words:
+                where.append("instr(search, ?) > 0")
+                values.append(word)
         if rule_id is not None:
             where.append("id IN (SELECT hit_id FROM hit_rules WHERE rule_id = ?)")
             values.append(rule_id)

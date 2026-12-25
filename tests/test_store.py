@@ -55,3 +55,40 @@ def test_saved_messages_are_not_cleaned(store, message):
     store.mark([1], saved=True)
     store.delete_older(NOW + 10)
     assert [h["hit"] for h in store.hits()] == [1]
+
+
+def test_search_finds_short_and_long_words(store, message):
+    store.save_hit(message("لپ‌تاپ با رم ۱۶ و ThinkPad", id=1), TAG, None)
+    store.save_hit(message("میز چوبی", id=2), TAG, None)
+    for query in ("رم", "ر", "تاپ", "thinkpad ۱۶", "thinkpad رم", 'a"b OR', "*"):
+        found = [h["hit"] for h in store.hits(query)]
+        assert found == ([] if query in ('a"b OR', "*") else [1]), query
+    store.save_hit(message("صندلی", id=1), TAG, None)  # an edit is searched by its new words
+    assert not store.hits("thinkpad") and store.hits("صندلی")
+    store.delete_hits()
+    assert not store.hits("صندلی")
+
+
+AD = "فروش لپ‌تاپ لنوو تمیز با گارانتی، ۲۹ میلیون تومان، ارسال به همه‌ی شهرها"
+
+
+def test_the_same_ad_in_two_chats_alerts_once(store, message):
+    store.save_hit(message(AD, chat_id=-1), TAG, NOW)
+    store.save_hit(message(AD.replace("‌", " "), chat_id=-2, date=NOW + 60), TAG, NOW + 60)
+    assert [h["hit"] for h in store.due(NOW + 100)] == [1]
+    assert [h["copies"] for h in store.hits()] == [1]
+    assert [h["hit"] for h in store.hits(view="archived")] == [2]
+    store.save_hit(message(AD, chat_id=-3, date=NOW + 90_000), TAG, NOW + 90_000)  # a day later it is news again
+    assert len(store.hits()) == 2
+
+
+def test_short_messages_are_never_duplicates(store, message):
+    for chat in (-1, -2):
+        store.save_hit(message("موجود شد", chat_id=chat), TAG, NOW)
+    assert len(store.due(NOW)) == 2
+
+
+def test_protected_messages_are_not_compared(store, message):
+    for chat in (-1, -2):
+        store.save_hit(message("", chat_id=chat, protected=True), TAG, NOW)
+    assert len(store.due(NOW)) == 2
