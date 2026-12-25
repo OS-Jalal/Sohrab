@@ -53,14 +53,17 @@ const STEPS = {
 
 export function TelegramSignIn({ step, refresh }: { step: Exclude<TelegramState, 'ready'>; refresh: () => void }) {
   const attempt = useAttempt();
+  const [again, setAgain] = useState(false);
   if (step === 'connecting') {
     return <Door title="در حال وصل شدن به تلگرام" help="اگر طول کشید، دسترسی سرور به تلگرام یا تنظیم TG_PROXY را بررسی کنید." />;
   }
-  const { field, title, help, label, button, props } = STEPS[step];
+  const shown = again ? 'signed_out' : step;
+  const { field, title, help, label, button, props } = STEPS[shown];
   return (
     <Door title={title} help={help}>
-      <Secret key={step} label={label} button={button} {...props}
-        send={(value) => void attempt(async () => { await api('POST', `/api/telegram/${field}`, { [field]: value }); refresh(); })} />
+      <Secret key={shown} label={label} button={button} {...props}
+        send={(value) => void attempt(async () => { await api('POST', `/api/telegram/${field}`, { [field]: value }); setAgain(false); refresh(); })} />
+      {shown !== 'signed_out' && <button type="button" className="link" onClick={() => setAgain(true)}>تغییر شماره</button>}
     </Door>
   );
 }

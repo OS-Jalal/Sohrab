@@ -153,3 +153,14 @@ def test_every_file_of_the_built_panel_is_served(panel):
             assert (await client.get(f"/{name}")).status == 200, name
 
     panel(test)
+
+
+def test_a_restarted_server_never_repeats_a_version(store):
+    async def version():
+        app = make_app(store, Watcher(store), lambda: {}, hosts={"127.0.0.1:1"}, key="k")
+        async with TestClient(TestServer(app)) as client:
+            answer = await client.get("/api/state", headers={"Host": "127.0.0.1:1", "X-Sohrab-Key": "k"})
+            return (await answer.json())["version"]
+
+    store.version = 0
+    assert asyncio.run(version()) != asyncio.run(version())

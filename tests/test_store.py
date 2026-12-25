@@ -92,3 +92,10 @@ def test_protected_messages_are_not_compared(store, message):
     for chat in (-1, -2):
         store.save_hit(message("", chat_id=chat, protected=True), TAG, NOW)
     assert len(store.due(NOW)) == 2
+
+
+def test_an_ad_put_away_does_not_alert_again(store, message):
+    store.save_hit(message(AD, chat_id=-1), TAG, NOW)
+    store.mark([1], archived=True, read=True)
+    store.save_hit(message(AD, chat_id=-2, date=NOW + 60), TAG, NOW + 60)
+    assert [h["hit"] for h in store.due(NOW + 100)] == [1]

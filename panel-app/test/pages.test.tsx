@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../src/components/ui';
 import { Dashboard } from '../src/pages/Dashboard';
+import { TelegramSignIn } from '../src/pages/Gate';
 import { Inbox } from '../src/pages/Inbox';
 import { RuleEditor } from '../src/pages/RuleEditor';
 import { BLANK, preview } from '../src/lib/rules';
@@ -33,6 +34,33 @@ describe('inbox', () => {
     await waitFor(() => expect(refresh).toHaveBeenCalled());
     expect(calls).toContainEqual(['PATCH', '/api/hits', { ids: [1], read: true }]);
     expect(container.querySelector('button.message.unread')).toBeNull();
+  });
+});
+
+describe('inbox, unread view', () => {
+  it('keeps the message open after it stops being unread', async () => {
+    let read = false;
+    window.sohrabDemo = async (method, path) => {
+      if (method === 'PATCH') { read = true; return { changed: 1 }; }
+      return path.includes('view=unread') && read ? [] : [hit];
+    };
+    const node = (version: string) => <ToastProvider><Inbox state={{ ...state, version }} rule={null} refresh={() => {}} /></ToastProvider>;
+    const { container, rerender } = render(node('1'));
+    fireEvent.click(screen.getByRole('button', { name: /خوانده‌نشده/ }));
+    await waitFor(() => expect(container.querySelector('button.message')).toBeTruthy());
+    fireEvent.click(container.querySelector('button.message')!);
+    await waitFor(() => expect(read).toBe(true));
+    rerender(node('2'));
+    await new Promise((done) => setTimeout(done, 50));
+    expect(container.querySelector('.detail')).toBeTruthy();
+  });
+});
+
+describe('telegram sign-in', () => {
+  it('lets a wrong number be changed', () => {
+    render(<ToastProvider><TelegramSignIn step="code" refresh={() => {}} /></ToastProvider>);
+    fireEvent.click(screen.getByRole('button', { name: 'تغییر شماره' }));
+    expect(screen.getByLabelText('شماره با کد کشور')).toBeTruthy();
   });
 });
 

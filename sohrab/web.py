@@ -139,6 +139,7 @@ def make_app(
         response.del_cookie(COOKIE)
         return response
 
+    boot = secrets.token_hex(4)  # counters start again with the program; versions must not
     telegram_state = lambda: account.state if account else "ready"  # noqa: E731
     stopping = asyncio.Event()
 
@@ -168,7 +169,7 @@ def make_app(
         told, quiet = None, 0
         with contextlib.suppress(ConnectionResetError):
             while not stopping.is_set() and signed_in(request):
-                version = f"{store.version}.{watcher.seen}"
+                version = f"{boot}.{store.version}.{watcher.seen}"
                 if version != told:
                     await response.write(f"data: {version}\n\n".encode())
                     told, quiet = version, 0
@@ -206,7 +207,7 @@ def make_app(
 
     @routes.get("/api/state")
     async def state(request):
-        version = f"{store.version}.{watcher.seen}"
+        version = f"{boot}.{store.version}.{watcher.seen}"
         if request.query.get("version") == version:
             return web.json_response({"version": version})
         return web.json_response(

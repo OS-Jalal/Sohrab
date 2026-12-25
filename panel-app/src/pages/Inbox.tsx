@@ -25,6 +25,8 @@ export function Inbox({ state, rule, refresh }: { state: State; rule: number | n
   const current = state.rules.find((r) => r.id === rule);
   const wanted = `${view} ${rule} ${query}`;
   const listed = useRef('');
+  const opening = useRef<number | null>(null);
+  opening.current = open;
 
   const path = useCallback(
     (before?: number) =>
@@ -41,7 +43,13 @@ export function Inbox({ state, rule, refresh }: { state: State; rule: number | n
           const first = await api<Hit[]>('GET', path());
           if (stale) return;
           listed.current = wanted;
-          setHits((shown) => (fresh || !shown ? first : merge(shown, first)));
+          setHits((shown) => {
+            if (fresh || !shown) return first;
+            const next = merge(shown, first);
+            // the message being read stays, even when it no longer belongs to this view
+            const reading = shown.find((h) => h.hit === opening.current);
+            return reading && !next.some((h) => h.hit === reading.hit) ? [...next, reading].sort((a, b) => b.hit - a.hit) : next;
+          });
           if (fresh || first.length < PAGE) setMore(first.length === PAGE);
         }),
       fresh && query ? 250 : 0,
@@ -56,11 +64,12 @@ export function Inbox({ state, rule, refresh }: { state: State; rule: number | n
     attempt(async () => {
       await api('PATCH', '/api/hits', { ids, ...marks });
       // the message being read stays listed even when it no longer belongs to this view
-      setHits((shown) => shown?.map((h) => (ids.includes(h.hit) ? { ...h, ...marks } : h)).filter((h) => h.hit === open || shows(view, h)) ?? null);
+      setHits((shown) => shown?.map((h) => (ids.includes(h.hit) ? { ...h, ...marks } : h)).filter((h) => h.hit === opening.current || shows(view, h)) ?? null);
       refresh();
     }, done);
 
   const choose = (hit: Hit) => {
+    opening.current = hit.hit; // marking runs before the next render
     setOpen(hit.hit);
     if (!hit.read) void mark([hit.hit], { read: true });
   };

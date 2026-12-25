@@ -215,6 +215,7 @@ th .bead { display: inline-block; width: 1.1rem; height: 1.1rem; margin-inline-e
 .door { min-height: 100dvh; display: grid; place-items: center; padding: 1.25rem; background: var(--lapis); color: var(--on-lapis); }
 .door form { display: grid; gap: .9rem; width: min(24rem, 100%); }
 .door input:not([type=checkbox]) { color: var(--ink); }
+.door .link { color: var(--on-lapis); justify-content: center; }
 .door .button.primary { background: #eef1ff; border-color: #eef1ff; color: #141a3a; }
 .armband { position: relative; display: flex; justify-content: space-between; margin-bottom: .5rem; }
 .armband::before { content: ""; position: absolute; top: calc(50% - 1px); inset-inline: 0; height: 2px; background: var(--thread); }

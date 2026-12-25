@@ -141,7 +141,7 @@ class Store:
                 text = normalize(message["text"])
                 mark = hashlib.sha256(text.encode()).hexdigest() if len(text) >= SAME_AD_LENGTH else None
                 first = mark and self.db.execute(
-                    "SELECT id FROM hits WHERE print = ? AND date > ? AND archived = 0 ORDER BY id LIMIT 1",
+                    "SELECT id FROM hits WHERE print = ? AND date > ? ORDER BY id LIMIT 1",
                     (mark, message["date"] - SAME_AD_WITHIN),
                 ).fetchone()
                 if first:
