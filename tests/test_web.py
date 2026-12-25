@@ -17,7 +17,8 @@ def panel(store):
     def run(test, port=8717):
         async def main():
             watcher = Watcher(store, now=lambda: 1_800_000_000)
-            app = make_app(store, watcher, "secret", port, lambda: {"chats": [], "alerts": "saved"})
+            info = lambda: {"chats": [], "alerts": "saved"}  # noqa: E731
+            app = make_app(store, watcher, info, hosts={f"127.0.0.1:{port}"}, key="secret")
             async with TestClient(TestServer(app)) as client:
                 client.session.headers["Host"] = "127.0.0.1:8717"
                 await test(client, watcher)

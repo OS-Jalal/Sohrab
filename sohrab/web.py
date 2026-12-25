@@ -1,4 +1,4 @@
-"""The control panel: a small server for this computer only."""
+"""The control panel: a small web server, for this computer or behind a password on a server."""
 
 import hmac
 import json
@@ -8,6 +8,7 @@ from pathlib import Path
 
 from aiohttp import web
 
+from .auth import SESSION_DAYS, Limiter, Password, Sessions
 from .export import to_csv, to_json
 from .match import RuleError, clean_rule
 from .store import DEFAULTS, STATES, VIEWS, Store
@@ -22,6 +23,10 @@ HEADERS = {
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "no-store",
 }
+
+
+COOKIE = "sohrab_session"
+OPEN = ("/api/mode", "/api/login")  # what a visitor may ask before signing in
 
 
 def panel_key(folder: Path) -> str:
@@ -47,27 +52,87 @@ def clean_settings(data) -> dict:
     return values
 
 
-def make_app(store: Store, watcher: Watcher, key: str, port: int, info) -> web.Application:
-    """`info` returns what only the Telegram side knows: the account, its chats and how alerts travel."""
+def make_app(
+    store: Store,
+    watcher: Watcher,
+    info,
+    *,
+    hosts: set[str],
+    key: str | None = None,
+    password: str | None = None,
+    secure: bool = True,
+    trust_proxy: bool = False,
+) -> web.Application:
+    """`info` returns what only the Telegram side knows: the account, its chats and how alerts travel.
+
+    With a `key` this is the panel of one computer; with a `password`, of a server.
+    """
     routes = web.RouteTableDef()
-    hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    secret = Password(password) if password else None
+    sessions = Sessions(store, secret) if secret else None
+    limiter = Limiter()
+
+    def signed_in(request) -> bool:
+        if sessions:
+            return sessions.valid(request.cookies.get(COOKIE, ""))
+        return hmac.compare_digest(request.headers.get("X-Sohrab-Key", "").encode(), key.encode())
+
+    def address(request) -> str:
+        forwarded = request.headers.get("X-Forwarded-For", "") if trust_proxy else ""
+        return forwarded.rsplit(",", 1)[-1].strip() or request.remote or "?"
 
     @web.middleware
     async def guard(request: web.Request, handler):
-        if request.host not in hosts:  # another site's name pointed at this computer
+        if request.host not in hosts:  # another site's name pointed at this program
             raise web.HTTPForbidden()
-        if request.path.startswith("/api/"):
-            if not hmac.compare_digest(request.headers.get("X-Sohrab-Key", "").encode(), key.encode()):
-                return web.json_response({"error": "key"}, status=401)
-            try:
-                return await handler(request)
-            except (RuleError, json.JSONDecodeError, UnicodeDecodeError) as error:
-                code = str(error) if isinstance(error, RuleError) else "bad_rule"
-                return web.json_response({"error": code}, status=400)
-        return await handler(request)
+        if not request.path.startswith("/api/"):
+            return await handler(request)
+        # another site can make a browser send the cookie, but it cannot add a header
+        if sessions and request.method not in ("GET", "HEAD") and request.headers.get("X-Sohrab") != "1":
+            return web.json_response({"error": "header"}, status=403)
+        if request.path not in OPEN and not signed_in(request):
+            return web.json_response({"error": "key"}, status=401)
+        try:
+            return await handler(request)
+        except (RuleError, json.JSONDecodeError, UnicodeDecodeError) as error:
+            code = str(error) if isinstance(error, RuleError) else "bad_rule"
+            return web.json_response({"error": code}, status=400)
 
     async def add_headers(_request, response) -> None:
         response.headers.update(HEADERS)
+
+    @routes.get("/api/mode")
+    async def mode(request):
+        return web.json_response({"mode": "server" if sessions else "local", "signed_in": signed_in(request)})
+
+    @routes.post("/api/login")
+    async def login(request):
+        if not sessions:
+            raise web.HTTPNotFound()
+        data = await request.json()
+        given = data.get("password") if isinstance(data, dict) else None
+        if not isinstance(given, str) or len(given) > 1000:
+            raise RuleError("bad_rule")
+        visitor = address(request)
+        if not limiter.allowed(visitor):
+            return web.json_response({"error": "slow_down"}, status=429)
+        if not secret.check(given):
+            limiter.failed(visitor)
+            return web.json_response({"error": "password"}, status=401)
+        response = web.json_response({})
+        response.set_cookie(
+            COOKIE, sessions.start(), max_age=SESSION_DAYS * 86400, httponly=True, secure=secure, samesite="Strict"
+        )
+        return response
+
+    @routes.post("/api/logout")
+    async def logout(request):
+        if not sessions:
+            raise web.HTTPNotFound()
+        sessions.end(request.cookies.get(COOKIE, ""))
+        response = web.json_response({})
+        response.del_cookie(COOKIE)
+        return response
 
     def number(request, name):
         value = request.query.get(name)

@@ -43,6 +43,7 @@ MIGRATIONS = (
     ALTER TABLE hits ADD COLUMN print TEXT;    -- equal for the same long text, to spot an ad posted again
     CREATE INDEX hits_print ON hits (print) WHERE print IS NOT NULL;
     """,
+    "CREATE TABLE sessions (print TEXT PRIMARY KEY, expires INTEGER NOT NULL);",
 )
 # Kept beside the table, not as a migration, because not every SQLite has the trigram index.
 INDEX = """

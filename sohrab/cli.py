@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from aiohttp import web
 from telethon import errors
@@ -66,7 +67,8 @@ async def run(proxy: str | None, port: int) -> None:
         await listener.start()
         info = lambda: {"chats": listener.chats, "alerts": "bot" if bot else "saved"}  # noqa: E731
         key = panel_key(telegram.home())
-        runner = web.AppRunner(make_app(store, watcher, key, port, info), access_log=None)
+        hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+        runner = web.AppRunner(make_app(store, watcher, info, hosts=hosts, key=key), access_log=None)
         await runner.setup()
         await web.TCPSite(runner, "127.0.0.1", port).start()
         print(f"Watching {len(listener.chats)} chats. Panel: http://127.0.0.1:{port}/#{key}")
@@ -85,6 +87,28 @@ async def run(proxy: str | None, port: int) -> None:
             if each:
                 await each.disconnect()
         store.close()
+
+
+def server_options(env) -> dict:
+    """Reads the settings of `sohrab serve`, refusing any that would leave the panel unsafe."""
+    password, url = env.get("SOHRAB_PASSWORD", ""), urlsplit(env.get("SOHRAB_PUBLIC_URL", ""))
+    if len(password) < 12:
+        raise telegram.SohrabError("Set SOHRAB_PASSWORD to a password of at least 12 characters")
+    local = url.hostname in ("localhost", "127.0.0.1")
+    if not url.netloc or not (url.scheme == "https" or (url.scheme == "http" and local)):
+        raise telegram.SohrabError("Set SOHRAB_PUBLIC_URL to the address of the panel, such as https://example.com")
+    port = env.get("SOHRAB_PORT") or str(PORT)
+    if not port.isdecimal() or not 0 < int(port) < 65536:
+        raise telegram.SohrabError("SOHRAB_PORT must be a port number")
+    return {
+        "host": env.get("SOHRAB_HOST") or "0.0.0.0",
+        "port": int(port),
+        "hosts": {url.netloc, f"127.0.0.1:{port}", f"localhost:{port}"},
+        "password": password,
+        "secure": url.scheme == "https",
+        "trust_proxy": env.get("SOHRAB_TRUST_PROXY") == "1",
+        "url": f"{url.scheme}://{url.netloc}",
+    }
 
 
 def export(path: Path) -> None:
