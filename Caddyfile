@@ -1,0 +1,9 @@
+{$SOHRAB_DOMAIN} {
+	encode gzip {
+		# compression would hold the live events back
+		match {
+			not header Content-Type text/event-stream*
+		}
+	}
+	reverse_proxy sohrab:8717
+}

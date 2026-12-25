@@ -8,6 +8,7 @@ build/
 .ruff_cache/
 .env
 .env.*
+!.env.example
 *.session
 *.session-journal
 *.db
