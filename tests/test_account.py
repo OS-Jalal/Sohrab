@@ -64,13 +64,15 @@ def test_the_three_steps():
 def test_persian_digits_and_spaces_are_accepted():
     client = FakeClient()
     it, ready = account(client)
-    run(it.send_code("+۹۸ ۹۱۲ ۱۲۳-۴۵۶۷"), it.sign_in(" ۱۲ ۳۴۵ "))
+    run(it.start(), it.send_code("+۹۸ ۹۱۲ ۱۲۳-۴۵۶۷"), it.sign_in(" ۱۲ ۳۴۵ "))
     assert client.calls == [("phone", "+989121234567"), ("code", "+989121234567", "12345", "h")]
     assert it.state == "ready"
 
 
 def test_wrong_input_stays_on_the_step():
     it, _ = account(FakeClient())
+    assert it.state == "connecting"
+    run(it.start())
     for bad in ("abc", "12", ""):
         with pytest.raises(AccountError, match="phone"):
             run(it.send_code(bad))
@@ -95,5 +97,6 @@ def test_a_flood_wait_is_reported():
         async def send_code_request(self, phone):
             raise errors.FloodWaitError(None, capture=60)
 
+    it, _ = account(Slow())
     with pytest.raises(AccountError, match="flood"):
-        run(account(Slow())[0].send_code("+989121234567"))
+        run(it.start(), it.send_code("+989121234567"))

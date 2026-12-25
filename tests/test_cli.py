@@ -40,11 +40,11 @@ class FakeClient:
         pass
 
 
-def test_serve_starts_watching_and_stops_cleanly(tmp_path, monkeypatch):
+def run_server(tmp_path, monkeypatch, client, seen, until):
+    """Runs `serve` until /healthz says `until`, noting every state it said, then stops it."""
     with socket.socket() as free:
         free.bind(("127.0.0.1", 0))
         port = free.getsockname()[1]
-    client = FakeClient()
     monkeypatch.setenv("SOHRAB_HOME", str(tmp_path))
     monkeypatch.delenv("SOHRAB_BOT_TOKEN", raising=False)
     monkeypatch.setattr(telegram, "make_client", lambda *a, **k: client)
@@ -55,18 +55,41 @@ def test_serve_starts_watching_and_stops_cleanly(tmp_path, monkeypatch):
         stop = asyncio.Event()
         running = asyncio.create_task(cli.serve(None, cli.server_options(env), stop))
         async with aiohttp.ClientSession() as session:
-            for _ in range(100):
-                await asyncio.sleep(0.05)
+            for _ in range(200):
+                await asyncio.sleep(0.02)
                 try:
                     async with session.get(f"http://127.0.0.1:{port}/healthz") as answer:
-                        assert await answer.json() == {"ok": True, "telegram": "ready"}
-                        break
+                        seen.append((await answer.json())["telegram"])
                 except aiohttp.ClientConnectionError:
                     continue
+                if seen[-1] == until:
+                    break
             else:
-                raise AssertionError("the server never answered")
+                raise AssertionError(f"never {until}: {seen[-3:]}")
         stop.set()
         await asyncio.wait_for(running, 10)
-        assert not client.connected
 
     asyncio.run(main())
+
+
+def test_serve_starts_watching_and_stops_cleanly(tmp_path, monkeypatch):
+    client = FakeClient()
+    run_server(tmp_path, monkeypatch, client, [], until="ready")
+    assert not client.connected
+
+
+def test_the_panel_opens_while_telegram_is_unreachable(tmp_path, monkeypatch):
+    class Unreachable(FakeClient):
+        tries = 0
+
+        async def connect(self):
+            self.tries += 1
+            if self.tries < 3:
+                raise ConnectionError("no route")
+            self.connected = True
+
+    client = Unreachable()
+    seen = []
+    monkeypatch.setattr(cli, "RETRY", 0.2)
+    run_server(tmp_path, monkeypatch, client, seen, until="ready")
+    assert seen[0] == "connecting" and seen[-1] == "ready"

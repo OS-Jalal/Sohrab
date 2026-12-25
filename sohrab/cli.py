@@ -22,6 +22,7 @@ from .watch import Watcher
 from .web import FILES, PANEL, make_app, panel_key
 
 PORT = 8717
+RETRY = 30  # seconds between tries to reach Telegram from a server
 
 
 def parser() -> argparse.ArgumentParser:
@@ -125,19 +126,29 @@ async def serve(proxy: str | None, options: dict, stop: asyncio.Event | None = N
                 asyncio.get_running_loop().add_signal_handler(each, stop.set)
     client = telegram.make_client("account", proxy, catch_up=True)
     store = Store(telegram.home() / "sohrab.db")
-    bot = runner = watching = None
+    watcher = Watcher(store)
+    watching = Watching(client, store, watcher, None)
+    account = Account(client, watching.start)
+    runner = connecting = None
+
+    def info():
+        listener = watching.listener
+        return {"chats": listener.chats, "alerts": "bot" if listener.bot else "saved", "telegram": account.state}
+
+    async def keep_connected() -> None:
+        while True:
+            try:
+                if not client.is_connected():
+                    await client.connect()
+                if account.state == "connecting":
+                    watching.listener.bot = await telegram.start_bot(proxy)
+                    await account.start()
+                    store.version += 1
+            except (OSError, errors.RPCError, asyncio.TimeoutError) as error:
+                print(f"Telegram cannot be reached yet: {type(error).__name__}", flush=True)
+            await asyncio.sleep(RETRY)
+
     try:
-        await client.connect()
-        bot = await telegram.start_bot(proxy)
-        watcher = Watcher(store)
-        watching = Watching(client, store, watcher, bot)
-        account = Account(client, watching.start)
-        await account.start()
-
-        def info():
-            chats = watching.listener.chats
-            return {"chats": chats, "alerts": "bot" if bot else "saved", "telegram": account.state}
-
         app = make_app(
             store,
             watcher,
@@ -147,14 +158,16 @@ async def serve(proxy: str | None, options: dict, stop: asyncio.Event | None = N
         )
         runner = await open_panel(app, options["host"], options["port"])
         print(f"Panel: {options['url']}", flush=True)
-        while not stop.is_set():
-            with contextlib.suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(stop.wait(), 30)
-            if not stop.is_set() and not client.is_connected():
-                with contextlib.suppress(OSError):
-                    await client.connect()
+        connecting = asyncio.create_task(keep_connected())
+        await asyncio.wait([connecting, asyncio.create_task(stop.wait())], return_when=asyncio.FIRST_COMPLETED)
+        if connecting.done():
+            connecting.result()  # a mistake in the settings, such as a bad bot token, ends the program
     finally:
-        await close(runner, watching, (bot, client), store)
+        if connecting:
+            connecting.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await connecting
+        await close(runner, watching, (watching.listener.bot, client), store)
 
 
 def server_options(env) -> dict:

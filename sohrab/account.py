@@ -23,14 +23,18 @@ def digits(value: str) -> str:
 class Account:
     def __init__(self, client, on_ready):
         self.client, self.on_ready = client, on_ready
-        self.state = "signed_out"  # then "code", "password" and "ready"
+        self.state = "connecting"  # then "signed_out", "code", "password" and "ready"
         self.phone = self.code_hash = None
         self.lock = asyncio.Lock()
 
     async def start(self) -> None:
         async with self.lock:
-            if self.state != "ready" and await self.client.is_user_authorized():
+            if self.state == "ready":
+                return
+            if await self.client.is_user_authorized():
                 await self._ready()
+            elif self.state == "connecting":
+                self.state = "signed_out"
 
     async def _ready(self) -> None:
         await self.on_ready()
