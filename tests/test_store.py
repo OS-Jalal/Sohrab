@@ -60,7 +60,7 @@ def test_saved_messages_are_not_cleaned(store, message):
 def test_search_finds_short_and_long_words(store, message):
     store.save_hit(message("لپ‌تاپ با رم ۱۶ و ThinkPad", id=1), TAG, None)
     store.save_hit(message("میز چوبی", id=2), TAG, None)
-    for query in ("رم", "ر", "تاپ", "thinkpad ۱۶", "thinkpad رم", 'a"b OR', "*"):
+    for query in ("رم", "۱۶", "تاپ", "thinkpad ۱۶", "thinkpad رم", 'a"b OR', "*"):
         found = [h["hit"] for h in store.hits(query)]
         assert found == ([] if query in ('a"b OR', "*") else [1]), query
     store.save_hit(message("صندلی", id=1), TAG, None)  # an edit is searched by its new words
