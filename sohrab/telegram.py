@@ -132,6 +132,7 @@ class Listener:
         await self.load_chats()
         self.client.add_event_handler(self.on_message, events.NewMessage(incoming=True))
         self.client.add_event_handler(self.on_message, events.MessageEdited(incoming=True))
+        self.client.add_event_handler(self.on_chat_action, events.ChatAction())
         # commands are read only from Saved Messages, so nobody else can give orders to this account
         self.client.add_event_handler(self.on_command, events.NewMessage(chats=self.me.id, pattern=r"/\w"))
         await self.client.catch_up()
@@ -148,12 +149,27 @@ class Listener:
         try:
             chat = await event.get_chat()
             sender = await event.get_sender() if event.is_group else None
-            reply = await event.get_reply_message() if event.is_reply else None
-            message = message_data(event.message, chat, sender, reply)
+            message = message_data(event.message, chat, sender, await self._reply(event))
         except (ValueError, errors.RPCError) as error:
             self.log(f"A message could not be read: {type(error).__name__}")
             return
         self.watcher.see(message, keep=without_content(message))
+
+    async def _reply(self, event):
+        """The message answered to is only context: failing to fetch it must not lose the message itself."""
+        if not event.is_reply:
+            return None
+        try:
+            return await event.get_reply_message()
+        except (ValueError, OSError, errors.RPCError) as error:
+            self.log(f"A reply could not be read: {type(error).__name__}")
+            return None
+
+    async def on_chat_action(self, event) -> None:
+        """Joining or leaving a group changes the list the panel offers."""
+        moved = event.user_joined or event.user_added or event.user_left or event.user_kicked
+        if moved and self.me.id in (event.user_ids or []):
+            await self.load_chats()
 
     async def on_command(self, event) -> None:
         if event.sender_id != self.me.id:
@@ -190,12 +206,15 @@ class Listener:
         while True:
             try:
                 await self.deliver()
-                if rounds % 720 == 0:  # hourly
+                if rounds % 720 == 0 and rounds:  # hourly
+                    self.watcher.clean()
+                    await self.load_chats()  # joining a channel does not always announce itself
+                elif not rounds:
                     self.watcher.clean()
             except errors.FloodWaitError as error:
                 self.log(f"Telegram asked to wait {error.seconds} seconds")
                 await asyncio.sleep(error.seconds)
-            except (OSError, errors.RPCError) as error:
+            except Exception as error:  # whatever went wrong, alerts must not stop without anyone knowing
                 self.log(f"Alerts will be tried again: {type(error).__name__}")
                 await asyncio.sleep(30)
             rounds += 1

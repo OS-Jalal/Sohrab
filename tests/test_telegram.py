@@ -149,3 +149,53 @@ def test_proxy():
     for bad in ("127.0.0.1:1080", "ftp://x:1", "socks5://x"):
         with pytest.raises(telegram.SohrabError):
             parse_proxy(bad)
+
+
+def group_event(reply):
+    async def chat():
+        return channel(megagroup=True)
+
+    async def sender():
+        return None
+
+    return SimpleNamespace(
+        is_private=False, is_group=True, is_reply=True, message=raw("متن"),
+        get_chat=chat, get_sender=sender, get_reply_message=reply,
+    )  # fmt: skip
+
+
+def test_a_failed_reply_lookup_keeps_the_message(listener):
+    async def reply():
+        raise errors.RPCError(None, "gone")
+
+    asyncio.run(listener.on_message(group_event(reply)))
+    assert listener.watcher.seen == 1 and "reply" not in listener.watcher.recent[0]
+
+
+def test_delivery_survives_any_error(listener, monkeypatch):
+    rounds = []
+
+    async def deliver():
+        rounds.append(1)
+        if len(rounds) == 1:
+            raise ValueError("unexpected")
+
+    async def sleep(_):
+        if len(rounds) >= 2:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(listener, "deliver", deliver)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(listener.deliver_forever())
+    assert len(rounds) == 2
+
+
+def test_a_newly_joined_chat_appears(listener):
+    async def dialogs():
+        yield SimpleNamespace(id=-100, title="تازه", is_group=True, is_channel=False)
+
+    listener.client.iter_dialogs = dialogs
+    event = SimpleNamespace(user_joined=False, user_added=True, user_left=False, user_kicked=False, user_ids=[1])
+    asyncio.run(listener.on_chat_action(event))
+    assert listener.chats == [{"id": -100, "title": "تازه"}]
