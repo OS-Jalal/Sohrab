@@ -80,16 +80,13 @@ def test_serve_starts_watching_and_stops_cleanly(tmp_path, monkeypatch):
 
 def test_the_panel_opens_while_telegram_is_unreachable(tmp_path, monkeypatch):
     class Unreachable(FakeClient):
-        tries = 0
-
         async def connect(self):
-            self.tries += 1
-            if self.tries < 3:
+            if "connecting" not in seen:  # no route until the panel has been seen saying so
                 raise ConnectionError("no route")
             self.connected = True
 
     client = Unreachable()
     seen = []
-    monkeypatch.setattr(cli, "RETRY", 0.2)
+    monkeypatch.setattr(cli, "RETRY", 0.001)
     run_server(tmp_path, monkeypatch, client, seen, until="ready")
     assert seen[0] == "connecting" and seen[-1] == "ready"
