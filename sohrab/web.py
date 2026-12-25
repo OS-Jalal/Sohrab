@@ -127,6 +127,30 @@ def make_app(store: Store, watcher: Watcher, key: str, port: int, info) -> web.A
     async def delete(request):
         return web.json_response({"deleted": store.delete_rule(int(request.match_info["id"]))})
 
+    @routes.get("/api/stats")
+    async def stats(request):
+        days = number(request, "days")
+        if days is None:
+            days = 30
+        if not 1 <= days <= 366:
+            raise RuleError("bad_rule")
+        return web.json_response(store.stats(int(watcher.now()), days))
+
+    @routes.get("/api/rules/export")
+    async def export_rules(_request):
+        rules = [{k: v for k, v in r.items() if k != "id"} for r in store.rules()]
+        return web.json_response({"version": 1, "rules": rules})
+
+    @routes.post("/api/rules/import")
+    async def import_rules(request):
+        data = await request.json()
+        rules = data.get("rules") if isinstance(data, dict) else None
+        if not isinstance(rules, list) or len(rules) > 200:
+            raise RuleError("bad_rule")
+        for rule in [clean_rule(r) for r in rules]:  # all are checked before the first is saved
+            store.save_rule(rule)
+        return web.json_response({"imported": len(rules)})
+
     @routes.get("/api/hits")
     async def hits(request):
         found = store.hits(

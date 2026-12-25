@@ -3,9 +3,10 @@
 import hashlib
 import json
 import sqlite3
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from .text import normalize
+from .text import normalize, prices
 
 FIRST = """
 CREATE TABLE IF NOT EXISTS rules (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
@@ -211,6 +212,36 @@ class Store:
 
     def waiting(self) -> int:
         return self.db.execute("SELECT count(*) FROM hits WHERE due IS NOT NULL").fetchone()[0]
+
+    def stats(self, now: int, days: int) -> dict:
+        """What was found in the last `days` days, by this computer's calendar."""
+        today = date.fromtimestamp(now)
+        per_day = {(today - timedelta(days=back)).isoformat(): 0 for back in reversed(range(days))}
+        since = int(datetime.combine(today - timedelta(days=days - 1), time()).timestamp())
+        recent = self._hits("date >= ?", (since,), "ORDER BY date")
+        rules, chats, found_prices = {}, {}, []
+        for hit in recent:
+            day = date.fromtimestamp(hit["date"]).isoformat()
+            if day in per_day:
+                per_day[day] += 1
+            chat = chats.setdefault(hit["chat_id"], {"chat_id": hit["chat_id"], "chat": hit["chat"], "count": 0})
+            chat["count"] += 1
+            price = next(iter(prices(hit["text"])), None)
+            for r in hit["rules"]:
+                rules.setdefault(r["id"], {**r, "count": 0})["count"] += 1
+                if price:
+                    found_prices.append({"date": hit["date"], "price": price, "rule_id": r["id"]})
+        top = lambda items: sorted(items, key=lambda i: -i["count"])  # noqa: E731
+        total, saved = self.db.execute("SELECT count(*), coalesce(sum(saved), 0) FROM hits").fetchone()
+        return {
+            "days": [{"date": d, "count": n} for d, n in per_day.items()],
+            "rules": top(rules.values()),
+            "chats": top(chats.values())[:10],
+            "prices": found_prices[-500:],
+            "total": total,
+            "unread": self.unread(),
+            "saved": saved,
+        }
 
     def mark_sent(self, hit_ids: list[int]) -> None:
         with self.db:
