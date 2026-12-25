@@ -143,3 +143,13 @@ def test_rules_round_trip_and_one_bad_rule_imports_nothing(panel, store):
         assert len(store.rules()) == 2
 
     panel(test)
+
+
+def test_every_file_of_the_built_panel_is_served(panel):
+    names = ("app.js", "index.css", "match.js", "sw.js", "manifest.webmanifest", "icon-192.png")
+
+    async def test(client, _):
+        for name in names:
+            assert (await client.get(f"/{name}")).status == 200, name
+
+    panel(test)

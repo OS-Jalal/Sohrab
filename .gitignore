@@ -15,3 +15,4 @@ build/
 *.db-*
 panel.key
 site/
+node_modules/

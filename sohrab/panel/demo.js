@@ -50,21 +50,50 @@
     recent.push(message);
     if (recent.length > 200) recent.shift();
     const found = rules.filter((r) => Match.matches(r, message));
-    if (found.length) hits.unshift({ hit: nextHit++, ...message, rules: found.map(({ id, name, bead }) => ({ id, name, bead })) });
+    if (!found.length) return;
+    // like the real program: the same long ad again within a day counts as a copy of the first
+    const same = text.length >= 40 && hits.find((h) => !h.archived && h.text === text && date - h.date < 86400);
+    if (same) same.copies++;
+    hits.unshift({ hit: nextHit++, ...message, read: false, saved: false, archived: Boolean(same), copies: 0, rules: found.map(({ id, name, bead }) => ({ id, name, bead })) });
+    if (hits.length > 300) hits.pop();
   }
   const now = () => Math.floor(Date.now() / 1000);
-  for (let i = 14; i > 0; i--) arrive(now() - i * 400);
-  setInterval(() => { if (!document.hidden) arrive(now()); }, 5000);
+  // two weeks of made-up history, so the charts have something to show
+  for (let i = 90; i > 0; i--) arrive(now() - i * i * 150 - 400);
+  hits.forEach((h, i) => { h.read = i > 3; h.saved = i === 2 || i === 9; });
+  setInterval(() => { if (!document.hidden) arrive(now()); }, 6000);
 
   const fail = (code) => { throw new Error(code); };
   function clean(rule) { // the checks a visitor can run into; the real ones are in match.py
-    if (!rule.name.trim()) fail('name');
+    if (!rule || !String(rule.name || '').trim()) fail('name');
     if (rule.price_min !== null && rule.price_max !== null && rule.price_min > rule.price_max) fail('price');
     if (rule.senders.length && !rule.chats.length) fail('senders_need_chat');
     if (![rule.chats, rule.any, rule.all, rule.languages, rule.kinds].some((v) => v.length) && rule.price_min === null && rule.price_max === null) fail('matches_everything');
     return structuredClone(rule);
   }
   const line = (cells) => cells.map((c) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',');
+  const VIEWS = { inbox: (h) => !h.archived, unread: (h) => !h.archived && !h.read, saved: (h) => h.saved, archived: (h) => h.archived, all: () => true };
+  const unread = () => hits.filter(VIEWS.unread).length;
+  const iso = (seconds) => new Date(seconds * 1000).toLocaleDateString('en-CA');
+
+  function stats(days) {
+    const perDay = new Map();
+    for (let back = days - 1; back >= 0; back--) perDay.set(iso(now() - back * 86400), 0);
+    const byRule = {};
+    const byChat = {};
+    const prices = [];
+    for (const h of hits.filter((h) => perDay.has(iso(h.date)))) {
+      perDay.set(iso(h.date), perDay.get(iso(h.date)) + 1);
+      (byChat[h.chat_id] ||= { chat_id: h.chat_id, chat: h.chat, count: 0 }).count++;
+      const price = Match.prices(h.text)[0];
+      for (const r of h.rules) {
+        (byRule[r.id] ||= { ...r, count: 0 }).count++;
+        if (price) prices.push({ date: h.date, price, rule_id: r.id });
+      }
+    }
+    const top = (table) => Object.values(table).sort((a, b) => b.count - a.count);
+    return { days: [...perDay].map(([date, count]) => ({ date, count })), rules: top(byRule), chats: top(byChat).slice(0, 10), prices, total: hits.length, unread: unread(), saved: hits.filter((h) => h.saved).length };
+  }
 
   window.sohrabDemo = async (method, path, body) => {
     const url = new URL(path, 'http://demo');
@@ -75,7 +104,15 @@
       if (url.searchParams.get('version') === version) return { version };
       const counts = {};
       hits.forEach((h) => h.rules.forEach((r) => { counts[r.id] = (counts[r.id] || 0) + 1; }));
-      return structuredClone({ version, rules, counts, settings, recent, seen, waiting: 0, chats: CHATS, alerts: 'bot' });
+      return structuredClone({ version, rules, counts, settings, recent, seen, waiting: 0, unread: unread(), chats: CHATS, alerts: 'bot', telegram: 'ready' });
+    }
+    if (url.pathname === '/api/stats') return structuredClone(stats(Number(url.searchParams.get('days') || 30)));
+    if (url.pathname === '/api/rules/export') return { version: 1, rules: rules.map(({ id, ...rest }) => structuredClone(rest)) };
+    if (url.pathname === '/api/rules/import') {
+      if (!Array.isArray(body?.rules)) fail('bad_rule');
+      const fresh = body.rules.map((r) => clean({ ...BLANK, ...r }));
+      fresh.forEach((r) => rules.push({ ...r, id: nextRule++ }));
+      return { imported: fresh.length };
     }
     if (url.pathname.startsWith('/api/rules')) {
       if (method === 'POST') { rules.push({ ...clean(body), id: nextRule }); return { id: nextRule++ }; }
@@ -85,7 +122,15 @@
       rules = rules.map((r) => (r.id === id ? { ...fresh, id } : r));
       return { id };
     }
-    if (url.pathname === '/api/settings') return Object.assign(settings, body);
+    if (url.pathname === '/api/settings') {
+      for (const key of ['quiet_to', 'digest_at']) if (body[key] === '') fail('time');
+      return Object.assign(settings, body);
+    }
+    if (method === 'PATCH') {
+      const { ids, ...marks } = body;
+      hits.filter((h) => ids.includes(h.hit)).forEach((h) => Object.assign(h, marks));
+      return { changed: ids.length };
+    }
     if (method === 'DELETE') { hits = []; return {}; }
     if (url.pathname === '/api/export.json') return new Blob([JSON.stringify(hits, null, 1)]);
     if (url.pathname === '/api/export.csv') {
@@ -93,8 +138,9 @@
     }
     const words = Match.normalize(url.searchParams.get('q') || '').split(' ').filter(Boolean);
     const rule = url.searchParams.get('rule');
+    const view = VIEWS[url.searchParams.get('view') || 'inbox'];
     const before = Number(url.searchParams.get('before') || Infinity);
-    return structuredClone(hits.filter((h) => h.hit < before && (!rule || h.rules.some((r) => r.id === Number(rule)))
+    return structuredClone(hits.filter((h) => h.hit < before && view(h) && (!rule || h.rules.some((r) => r.id === Number(rule)))
       && words.every((w) => Match.normalize(`${h.text} ${h.chat}`).includes(w))).slice(0, 50));
   };
 })();

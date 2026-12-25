@@ -18,7 +18,8 @@ from .store import DEFAULTS, STATES, VIEWS, Store
 from .watch import Watcher
 
 PANEL = Path(__file__).parent / "panel"
-FILES = {p.name for p in PANEL.iterdir() if p.suffix in (".html", ".css", ".js", ".woff2", ".svg")}
+SERVED = (".html", ".css", ".js", ".woff2", ".svg", ".png", ".webmanifest")
+FILES = {p.name for p in PANEL.iterdir() if p.suffix in SERVED}
 HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; "
     "frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
