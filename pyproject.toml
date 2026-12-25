@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sohrab"
-version = "1.0.0"
+version = "2.0.0"
 description = "Finds the messages that matter to you in busy Telegram groups, with real support for Persian"
 readme = "README.md"
 license = "MIT"

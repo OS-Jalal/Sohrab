@@ -17,7 +17,8 @@ def panel(store):
     def run(test, port=8717):
         async def main():
             watcher = Watcher(store, now=lambda: 1_800_000_000)
-            app = make_app(store, watcher, "secret", port, lambda: {"chats": [], "alerts": "saved"})
+            info = lambda: {"chats": [], "alerts": "saved"}  # noqa: E731
+            app = make_app(store, watcher, info, hosts={f"127.0.0.1:{port}"}, key="secret")
             async with TestClient(TestServer(app)) as client:
                 client.session.headers["Host"] = "127.0.0.1:8717"
                 await test(client, watcher)
@@ -94,3 +95,72 @@ def test_bad_input_gets_a_clear_error(panel):
 def test_panel_key_is_kept(tmp_path):
     assert panel_key(tmp_path) == panel_key(tmp_path)
     assert len(panel_key(tmp_path)) >= 32
+
+
+def test_marking_found_messages(panel, message):
+    async def test(client, watcher):
+        await client.post("/api/rules", json=RULE, headers=KEY)
+        watcher.see(message("لپ تاپ"))
+        assert (await (await client.get("/api/state", headers=KEY)).json())["unread"] == 1
+        done = await client.patch("/api/hits", json={"ids": [1], "read": True, "archived": True}, headers=KEY)
+        assert (await done.json()) == {"changed": 1}
+        assert await (await client.get("/api/hits", headers=KEY)).json() == []
+        assert len(await (await client.get("/api/hits?view=archived", headers=KEY)).json()) == 1
+        for bad in ({}, {"ids": [1]}, {"ids": "1", "read": True}, {"ids": [1], "read": 1}, {"ids": [1], "due": True}):
+            assert (await client.patch("/api/hits", json=bad, headers=KEY)).status == 400
+        assert (await client.get("/api/hits?view=x", headers=KEY)).status == 400
+
+    panel(test)
+
+
+def test_stats_count_by_day_rule_and_chat(panel, message):
+    async def test(client, watcher):
+        await client.post("/api/rules", json=RULE, headers=KEY)
+        watcher.see(message("لپ تاپ ۲۰ میلیون", id=1))
+        watcher.see(message("لپ تاپ", id=2, date=1_800_000_000 - 86400))
+        watcher.see(message("لپ تاپ", id=3, date=1_800_000_000 - 40 * 86400))
+        stats = await (await client.get("/api/stats?days=7", headers=KEY)).json()
+        assert [d["count"] for d in stats["days"]] == [0, 0, 0, 0, 0, 1, 1]
+        assert stats["rules"] == [{"id": 1, "name": "لپ‌تاپ", "bead": 0, "count": 2}]
+        assert stats["chats"] == [{"chat_id": -1001, "chat": "گروه", "count": 2}]
+        assert [(p["price"], p["rule_id"]) for p in stats["prices"]] == [(20_000_000, 1)]
+        assert (stats["total"], stats["unread"], stats["saved"]) == (3, 3, 0)
+        assert (await client.get("/api/stats?days=0", headers=KEY)).status == 400
+
+    panel(test)
+
+
+def test_rules_round_trip_and_one_bad_rule_imports_nothing(panel, store):
+    async def test(client, _):
+        await client.post("/api/rules", json=RULE, headers=KEY)
+        saved = await (await client.get("/api/rules/export", headers=KEY)).json()
+        assert saved["version"] == 1 and "id" not in saved["rules"][0]
+        done = await client.post("/api/rules/import", json=saved, headers=KEY)
+        assert await done.json() == {"imported": 1} and len(store.rules()) == 2
+        saved["rules"].append({"name": "x"})  # matches everything
+        for bad in (saved, {}, {"rules": "x"}, []):
+            assert (await client.post("/api/rules/import", json=bad, headers=KEY)).status == 400
+        assert len(store.rules()) == 2
+
+    panel(test)
+
+
+def test_every_file_of_the_built_panel_is_served(panel):
+    names = ("app.js", "index.css", "match.js", "sw.js", "manifest.webmanifest", "icon-192.png")
+
+    async def test(client, _):
+        for name in names:
+            assert (await client.get(f"/{name}")).status == 200, name
+
+    panel(test)
+
+
+def test_a_restarted_server_never_repeats_a_version(store):
+    async def version():
+        app = make_app(store, Watcher(store), lambda: {}, hosts={"127.0.0.1:1"}, key="k")
+        async with TestClient(TestServer(app)) as client:
+            answer = await client.get("/api/state", headers={"Host": "127.0.0.1:1", "X-Sohrab-Key": "k"})
+            return (await answer.json())["version"]
+
+    store.version = 0
+    assert asyncio.run(version()) != asyncio.run(version())

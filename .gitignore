@@ -8,9 +8,13 @@ build/
 .ruff_cache/
 .env
 .env.*
+!.env.example
 *.session
 *.session-journal
 *.db
 *.db-*
 panel.key
 site/
+node_modules/
+.superpowers/
+shots/

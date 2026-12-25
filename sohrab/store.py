@@ -1,12 +1,14 @@
 """Rules, found messages and settings in one SQLite file."""
 
+import hashlib
 import json
 import sqlite3
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
-from .text import normalize
+from .text import normalize, prices
 
-SCHEMA = """
+FIRST = """
 CREATE TABLE IF NOT EXISTS rules (id INTEGER PRIMARY KEY AUTOINCREMENT, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS hits (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -28,6 +30,45 @@ CREATE TABLE IF NOT EXISTS hit_rules (
 );
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """
+# Each entry takes the database one version further; PRAGMA user_version counts the ones applied.
+MIGRATIONS = (
+    FIRST,  # IF NOT EXISTS: databases made before versions were counted say 0 too
+    """
+    ALTER TABLE hits ADD COLUMN read INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE hits ADD COLUMN saved INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE hits ADD COLUMN archived INTEGER NOT NULL DEFAULT 0;
+    """,
+    """
+    ALTER TABLE hits ADD COLUMN copies INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE hits ADD COLUMN print TEXT;    -- equal for the same long text, to spot an ad posted again
+    CREATE INDEX hits_print ON hits (print) WHERE print IS NOT NULL;
+    """,
+    "CREATE TABLE sessions (print TEXT PRIMARY KEY, expires INTEGER NOT NULL);",
+)
+# Kept beside the table, not as a migration, because not every SQLite has the trigram index.
+INDEX = """
+CREATE VIRTUAL TABLE IF NOT EXISTS found USING fts5 (search, content='hits', content_rowid='id', tokenize='trigram');
+CREATE TRIGGER IF NOT EXISTS found_add AFTER INSERT ON hits BEGIN
+    INSERT INTO found (rowid, search) VALUES (new.id, new.search);
+END;
+CREATE TRIGGER IF NOT EXISTS found_drop AFTER DELETE ON hits BEGIN
+    INSERT INTO found (found, rowid, search) VALUES ('delete', old.id, old.search);
+END;
+CREATE TRIGGER IF NOT EXISTS found_change AFTER UPDATE OF search ON hits BEGIN
+    INSERT INTO found (found, rowid, search) VALUES ('delete', old.id, old.search);
+    INSERT INTO found (rowid, search) VALUES (new.id, new.search);
+END;
+"""
+SAME_AD_WITHIN = 86400
+SAME_AD_LENGTH = 40  # shorter texts repeat without being the same thing
+STATES = ("read", "saved", "archived")
+VIEWS = {
+    "inbox": "archived = 0",
+    "unread": "archived = 0 AND read = 0",
+    "saved": "saved = 1",
+    "archived": "archived = 1",
+    "all": "1",
+}
 DEFAULTS = {"quiet_from": None, "quiet_to": None, "digest_at": "21:00", "keep_days": 90, "paused_until": 0}
 
 
@@ -37,8 +78,26 @@ class Store:
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA foreign_keys = ON")
         self.db.execute("PRAGMA journal_mode = WAL")
-        self.db.executescript(SCHEMA)
+        self.migrate()
+        self.indexed = self.index()
         self.version = 0  # grows with each change, so the panel knows when to read again
+
+    def migrate(self) -> None:
+        done = self.db.execute("PRAGMA user_version").fetchone()[0]
+        for number, script in enumerate(MIGRATIONS[done:], done + 1):
+            self.db.executescript(f"BEGIN;{script};PRAGMA user_version = {number};COMMIT;")
+
+    def index(self) -> bool:
+        """The search index, built on first use. Without it, search still works by reading every message."""
+        try:
+            fresh = not self.db.execute("SELECT 1 FROM sqlite_master WHERE name = 'found'").fetchone()
+            self.db.executescript(INDEX)
+            if fresh:
+                with self.db:
+                    self.db.execute("INSERT INTO found (found) VALUES ('rebuild')")
+        except sqlite3.OperationalError:
+            return False
+        return True
 
     def close(self) -> None:
         self.db.close()
@@ -79,9 +138,19 @@ class Store:
                 hit_id = known["id"]
                 self.db.execute("UPDATE hits SET data = ?, search = ? WHERE id = ?", (data, search, hit_id))
             else:
+                text = normalize(message["text"])
+                mark = hashlib.sha256(text.encode()).hexdigest() if len(text) >= SAME_AD_LENGTH else None
+                first = mark and self.db.execute(
+                    "SELECT id FROM hits WHERE print = ? AND date > ? ORDER BY id LIMIT 1",
+                    (mark, message["date"] - SAME_AD_WITHIN),
+                ).fetchone()
+                if first:
+                    self.db.execute("UPDATE hits SET copies = copies + 1 WHERE id = ?", (first["id"],))
+                    due = None
                 hit_id = self.db.execute(
-                    "INSERT INTO hits (chat_id, message_id, date, data, search, due) VALUES (?, ?, ?, ?, ?, ?)",
-                    (*place, message["date"], data, search, due),
+                    "INSERT INTO hits (chat_id, message_id, date, data, search, due, print, archived)"
+                    " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (*place, message["date"], data, search, due, mark, int(bool(first))),
                 ).lastrowid
             self.db.executemany(
                 "INSERT OR IGNORE INTO hit_rules VALUES (?, ?, ?, ?)",
@@ -95,6 +164,8 @@ class Store:
         return [
             {
                 "hit": row["id"],
+                "copies": row["copies"],
+                **{state: bool(row[state]) for state in STATES},
                 **json.loads(row["data"]),
                 "rules": [
                     {"id": r["rule_id"], "name": r["name"], "bead": r["bead"]}
@@ -104,11 +175,16 @@ class Store:
             for row in rows
         ]
 
-    def hits(self, query="", rule_id=None, before=None, limit=50) -> list[dict]:
-        where, values = ["1"], []
-        for word in normalize(query).split():
-            where.append("instr(search, ?) > 0")
-            values.append(word)
+    def hits(self, query="", rule_id=None, before=None, limit=50, view="inbox") -> list[dict]:
+        where, values = [VIEWS[view]], []
+        words = normalize(query).split()
+        if words and self.indexed and all(len(w) >= 3 for w in words):  # trigrams cannot find one or two letters
+            where.append("id IN (SELECT rowid FROM found WHERE found MATCH ?)")
+            values.append(" ".join('"' + w.replace('"', '""') + '"' for w in words))
+        else:
+            for word in words:
+                where.append("instr(search, ?) > 0")
+                values.append(word)
         if rule_id is not None:
             where.append("id IN (SELECT hit_id FROM hit_rules WHERE rule_id = ?)")
             values.append(rule_id)
@@ -117,11 +193,56 @@ class Store:
             values.append(before)
         return self._hits(" AND ".join(where), (*values, limit), "ORDER BY id DESC LIMIT ?")
 
+    def mark(self, hit_ids: list[int], **states: bool) -> int:
+        """Sets read, saved or archived; returns how many messages there were."""
+        if not states or set(states) - set(STATES):
+            raise ValueError(states)
+        sets = ", ".join(f"{name} = ?" for name in states)
+        with self.db:
+            changed = self.db.executemany(
+                f"UPDATE hits SET {sets} WHERE id = ?", [(*map(int, states.values()), i) for i in hit_ids]
+            ).rowcount
+        self.version += 1
+        return changed
+
+    def unread(self) -> int:
+        return self.db.execute(f"SELECT count(*) FROM hits WHERE {VIEWS['unread']}").fetchone()[0]
+
     def due(self, now: int, limit=100) -> list[dict]:
         return self._hits("due <= ?", (now, limit), "ORDER BY date LIMIT ?")
 
     def waiting(self) -> int:
         return self.db.execute("SELECT count(*) FROM hits WHERE due IS NOT NULL").fetchone()[0]
+
+    def stats(self, now: int, days: int) -> dict:
+        """What was found in the last `days` days, by this computer's calendar."""
+        today = date.fromtimestamp(now)
+        per_day = {(today - timedelta(days=back)).isoformat(): 0 for back in reversed(range(days))}
+        since = int(datetime.combine(today - timedelta(days=days - 1), time()).timestamp())
+        recent = self._hits("date >= ?", (since,), "ORDER BY date")
+        rules, chats, found_prices = {}, {}, []
+        for hit in recent:
+            day = date.fromtimestamp(hit["date"]).isoformat()
+            if day in per_day:
+                per_day[day] += 1
+            chat = chats.setdefault(hit["chat_id"], {"chat_id": hit["chat_id"], "chat": hit["chat"], "count": 0})
+            chat["count"] += 1
+            price = next(iter(prices(hit["text"])), None)
+            for r in hit["rules"]:
+                rules.setdefault(r["id"], {**r, "count": 0})["count"] += 1
+                if price:
+                    found_prices.append({"date": hit["date"], "price": price, "rule_id": r["id"]})
+        top = lambda items: sorted(items, key=lambda i: -i["count"])  # noqa: E731
+        total, saved = self.db.execute("SELECT count(*), coalesce(sum(saved), 0) FROM hits").fetchone()
+        return {
+            "days": [{"date": d, "count": n} for d, n in per_day.items()],
+            "rules": top(rules.values()),
+            "chats": top(chats.values())[:10],
+            "prices": found_prices[-500:],
+            "total": total,
+            "unread": self.unread(),
+            "saved": saved,
+        }
 
     def mark_sent(self, hit_ids: list[int]) -> None:
         with self.db:
@@ -132,7 +253,7 @@ class Store:
         return dict(self.db.execute("SELECT rule_id, count(*) FROM hit_rules GROUP BY rule_id").fetchall())
 
     def delete_older(self, date: int) -> int:
-        return self.write("DELETE FROM hits WHERE date < ? AND due IS NULL", (date,)).rowcount
+        return self.write("DELETE FROM hits WHERE date < ? AND due IS NULL AND saved = 0", (date,)).rowcount
 
     def delete_hits(self) -> None:
         self.write("DELETE FROM hits")
